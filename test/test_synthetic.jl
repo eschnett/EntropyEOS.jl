@@ -5,8 +5,9 @@
     # so the tests fail loudly if the preset ever moves: wiggle on "entropy"
     # over iρ[31,36] × kYₑ[7,9] × jT[11,21]; flatten on "logenergy" over
     # iρ[6,16] × kYₑ[3,5] × jT[4,13]; offset on "entropy" over iρ[1,4] ×
-    # kYₑ[1,3] × jT[1,3]; a seam (logpress, logenergy, entropy) over iρ[15,40] ×
-    # jT[27,30] at every kYₑ; setvalue on "cs2" at (21,16,6) and (22,17,6), and
+    # kYₑ[1,3] × jT[1,3]; low entropy over iρ[23,25] × kYₑ[7,8] × jT[1,3]; a
+    # seam (logpress, logenergy, entropy) over iρ[15,40] × jT[27,30] at every
+    # kYₑ; setvalue on "cs2" at (21,16,6) and (22,17,6), and
     # on "gamma" at (21,16,6).
 
     @testset "stored fields equal the analytic functions exactly" begin
@@ -190,7 +191,7 @@
     @testset "default options are a no-op" begin
         defaults = E.make_synthetic_table()
         # Every defect list spelled out as empty: the point is to run
-        # apply_flatten!/apply_wiggle!/apply_offset!/apply_stiffen!/
+        # apply_flatten!/apply_wiggle!/apply_offset!/apply_low_entropy!/apply_stiffen!/
         # apply_seam!/apply_seed!/apply_setvalue! on genuinely empty input and confirm
         # they change nothing.
         explicit_empty = E.make_synthetic_table(
@@ -198,6 +199,7 @@
                 flatten=E.FlattenDefect[],
                 wiggle=E.WiggleDefect[],
                 offset=E.OffsetDefect[],
+                low_entropy=E.LowEntropyDefect[],
                 stiffen=E.StiffenDefect[],
                 seam=E.SeamDefect[],
                 seed=E.SeededViolation[],
@@ -260,6 +262,28 @@
 
         @testset "offset block entropies are all negative" begin
             @test all(<(0), @view field(dirty, "entropy")[1:4, 1:3, 1:3])
+        end
+
+        @testset "low-entropy block: s doubles per row, the free energy rises, s still increases" begin
+            s = field(dirty, "entropy")
+            le = field(dirty, "logenergy")
+            @test all(s[iρ, 1:3, kYₑ] == [0.1, 0.2, 0.4] for iρ in 23:25, kYₑ in 7:8)
+            @test all(s[iρ, 4, kYₑ] > 0.4 for iρ in 23:25, kYₑ in 7:8)
+            # Φ = ε - T s per unit mass, in the table's own units (erg/g, MeV, k_B).
+            Φ(iρ, jT, kYₑ) = exp10(le[iρ, jT, kYₑ]) - exp10(dirty.logT[jT]) * E.MEV_TO_ERG / E.M_AMU_G * s[iρ, jT, kYₑ]
+            @test all(Φ(iρ, 2, kYₑ) > Φ(iρ, 1, kYₑ) && Φ(iρ, 3, kYₑ) > Φ(iρ, 2, kYₑ) for iρ in 23:25, kYₑ in 7:8)
+            # Only the entropy changes.
+            o = E.dirty_synthetic_options()
+            empty!(o.low_entropy)
+            without = E.make_synthetic_table(o)
+            @test all(isequal(field(without, n), field(dirty, n)) for n in field_names(dirty) if n != "entropy")
+            s_without = copy(field(without, "entropy"))
+            s_without[23:25, 1:3, 7:8] .= s[23:25, 1:3, 7:8]
+            @test s_without == s
+            @test_throws ArgumentError E.make_synthetic_table(
+                E.SyntheticOptions(; low_entropy=[E.LowEntropyDefect(1, 1, 1, 1, 1, 1, 0.0)]))
+            @test_throws ArgumentError E.make_synthetic_table(
+                E.SyntheticOptions(; low_entropy=[E.LowEntropyDefect(1, 41, 1, 1, 1, 1, 0.1)]))
         end
 
         @testset "wiggle window contains a decreasing adjacent T-pair" begin

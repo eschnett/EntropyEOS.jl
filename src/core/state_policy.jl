@@ -27,7 +27,11 @@ The valid range that `con2prim_safe` projects onto: `ρ ∈ [ρ_min, ρ_max]` an
 source of error.
 
 A zero or non-finite field means "not set": `ρ_min` and `ρ_max` then default to
-the table's density box, and `w_cap` to a Lorentz factor of 100.
+the table's density box, and `w_cap` to a Lorentz factor of 100. `ρ_max` is
+clamped to the top of the box and `w_cap` to the default `Con2PrimOptions`
+`w_max` (12), because con2prim searches beyond neither: a state projected past
+them could not be solved again. A caller who lowers `w_max` must keep it at or
+above `w_cap`.
 """
 struct ProjectionOptions{T<:Real}
     ρ_min::T
@@ -118,8 +122,12 @@ end
 # default. Written as positive tests so a NaN falls through to the default.
 # ---------------------------------------------------------------------------
 
+# ρ_max is clamped to the top of the density box and w_cap to the default
+# `Con2PrimOptions` w_max, because con2prim searches beyond neither: a state
+# projected past them could not be solved again.
 @inline function proj_ρ_max(eos::AbstractEOS{S}, proj::ProjectionOptions{T}) where {S,T}
-    return (isfinite(proj.ρ_max) && proj.ρ_max > zero(T)) ? proj.ρ_max : exp10(T(last(logρ_bounds(eos))))
+    top = exp10(T(last(logρ_bounds(eos))))
+    return (isfinite(proj.ρ_max) && proj.ρ_max > zero(T) && proj.ρ_max < top) ? proj.ρ_max : top
 end
 
 @inline function proj_ρ_min(eos::AbstractEOS{S}, proj::ProjectionOptions{T}) where {S,T}
@@ -129,7 +137,9 @@ end
 end
 
 @inline function proj_w_cap(proj::ProjectionOptions{T}) where {T}
-    return (isfinite(proj.w_cap) && proj.w_cap > zero(T)) ? proj.w_cap : acosh(T(100))
+    w = (isfinite(proj.w_cap) && proj.w_cap > zero(T)) ? proj.w_cap : acosh(T(100))
+    w_max = default_w_max(T)
+    return w < w_max ? w : w_max
 end
 
 @inline function pol_atm_trigger(pol::PolicyOptions{T}) where {T}
@@ -141,8 +151,7 @@ end
 
 The valid range with everything but its floor density taken from the table:
 `ρ_max` at the top of the density box, and `w_cap` at a Lorentz factor of 100,
-which must stay well below the solver's own `w_max` or the cap is silently
-inoperative.
+below the solver's default `w_max` (to which the projection would clamp it).
 """
 function default_projection(eos::AbstractEOS{S}, ρ_min::T) where {S,T}
     return ProjectionOptions{T}(; ρ_min=ρ_min, ρ_max=exp10(T(last(logρ_bounds(eos)))), w_cap=acosh(T(100)))
@@ -658,8 +667,12 @@ function con2prim_safe_finish(eos::AbstractEOS{S}, in::Con2PrimIn{T}, opts::Con2
             r = edge_root(eos, D, τ, yₑ, S_par, S_perp, B², t.upper, zero(T), t.upper ? e.max_lo : e.min_lo,
                           t.upper ? e.max_hi : e.min_hi, opts)
             Ft = FaceState{T}(r.ρ, r.s, r.w, r.pt.u_solved, zero(T), t.flags)
-            resid = f1_converged(r, tol) ? r.f2 : T(NaN)
-            accept = t.cond == TRY_COLD ? r.f2 > zero(T) : r.f2 < zero(T)
+            # Only a converged edge root counts, as in `check_con_state`: an
+            # unconverged one would put the state on the s face with S changed
+            # and unflagged.
+            conv = f1_converged(r, tol)
+            resid = conv ? r.f2 : T(NaN)
+            accept = conv && (t.cond == TRY_COLD ? r.f2 > zero(T) : r.f2 < zero(T))
         else
             G = face_solve(eos, t.ρ, t.w, t.free_w, w_cap, yₑ, τ, S_par, S_perp, B², u, opts)
             Ft = FaceState{T}(G.ρ, G.s, G.w, G.u, G.φ, G.flags | t.flags)

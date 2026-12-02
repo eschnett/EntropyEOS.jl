@@ -112,6 +112,16 @@ function policy_violations(eos, proj, opts, cin, out)
     return bad
 end
 
+"""`v` with the pencil turned off, so every solve takes `solve_u`."""
+function without_pencil(v)
+    return EntropyEOS.EOSTableView(
+        v.σ, v.L, v.κ, v.shift_hat, v.conv_t, v.inv_c², v.x_lo, v.x_hi, v.u_lo, v.u_hi, v.y_lo, v.y_hi,
+        v.x_ext_lo, v.x_ext_hi, v.u_ext_lo, v.u_ext_hi, v.ext_slope_floor_σ, v.ext_slope_floor_L, v.cs²_ext_cap,
+        v.max_iter, v.fingerprint, v.s_width_min, v.seed, false)
+end
+
+# The lazy ends are a property of `solve_u`, so the pencil is turned off here:
+# it would serve the warm `evaluate` but never `evaluate_windowed`.
 """
     lazy_ends_mismatches(v, rng, n, T = Float64) -> NamedTuple
 
@@ -127,6 +137,7 @@ which need none.
 """
 function lazy_ends_mismatches(v, rng, n, ::Type{T}=Float64) where {T}
     E = EntropyEOS
+    v = without_pencil(v)
     same(a, b; iters=true) = all(getfield(a, f) === getfield(b, f) for f in fieldnames(EOSPoint) if iters || f !== :iters)
     inside = outside = near_ends = 0
     lo, hi = T(v.u_ext_lo), T(v.u_ext_hi)

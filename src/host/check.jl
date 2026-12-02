@@ -39,6 +39,13 @@ struct CheckLoc{T<:AbstractFloat}
     ye::T
 end
 
+"""A class's count within one coordinate bin, out of the points it evaluated there."""
+struct CheckBin
+    label::String
+    count::Int
+    evaluated::Int
+end
+
 """
     CheckClassResult
 
@@ -47,7 +54,9 @@ One named class of finding.
 For a *violation* class, `count`, `max` and `rms` are taken over violating
 points only. For a *diagnostic* class, `max` and `rms` are over every evaluated
 point and `count` is how many exceeded the threshold. A skipped class carries
-NaN rather than a misleading zero.
+NaN rather than a misleading zero. `n_evaluated` is how many points (intervals,
+columns) the class looked at, and `breakdown` optionally splits `count` by a
+coordinate bin (the first-law classes do).
 """
 struct CheckClassResult{T<:AbstractFloat}
     name::String
@@ -55,7 +64,12 @@ struct CheckClassResult{T<:AbstractFloat}
     max::T
     rms::T
     worst::Vector{CheckLoc{T}}
+    n_evaluated::Int
+    breakdown::Vector{CheckBin}
 end
+
+CheckClassResult{T}(name, count, max, rms, worst) where {T} =
+    CheckClassResult{T}(name, count, max, rms, worst, 0, CheckBin[])
 
 """
     CheckReport
@@ -168,7 +182,7 @@ end
 
 function finalize_class(acc::Accum{T}, name::AbstractString) where {T}
     rms = acc.n_points > 0 ? sqrt(acc.sum_sq / acc.n_points) : zero(T)
-    return CheckClassResult{T}(String(name), acc.count, acc.max_abs, rms, sorted(acc.top))
+    return CheckClassResult{T}(String(name), acc.count, acc.max_abs, rms, sorted(acc.top), acc.n_points, CheckBin[])
 end
 
 """
@@ -284,6 +298,86 @@ function check_monotonicity_T(t::RawTable{T}, opts::CheckOptions) where {T}
     end
 
     return finalize_class(acc_s, "entropy_nonmonotone_T"), finalize_class(acc_e, "logenergy_nonmonotone_T")
+end
+
+# --- F. Free-energy consistency --------------------------------------------
+#
+# Two read-only diagnostics of whether the table obeys the first law between
+# its own temperature points. Neither counts as something to repair.
+#
+# first_law_bracket: for adjacent temperatures j, j+1 of a column with
+# s_{j+1} > s_j, and m_j = T_j MeV/m_B the slope dε/ds the first law gives at
+# each end, the chord slope must lie between them:
+#     θ = (Δε/Δs - m_j)/(m_{j+1} - m_j) ∈ [0, 1].
+# Every interval counts as evaluated (one where s does not increase is
+# `entropy_nonmonotone_T`'s business, not a violation here); the metric is how
+# far θ lies outside [0, 1], negative below, and the breakdown is by T decade.
+#
+# free_energy_rising: per column, Φ_j = ε_j - m_j s_j and W_j = Φ_1 - Φ_j. The
+# first law makes Φ fall with T, so W ≥ 0; a column where W dips below zero is
+# a violation, located at the hottest row where W is still negative, with the
+# dip's depth against the column's whole fall, -min(W)/W_last, as its metric.
+# The breakdown is by log₁₀ ρ in bins of 2.
+function check_first_law(t::RawTable{T}, opts::CheckOptions) where {T}
+    entropy = field(t, "entropy")
+    logenergy = field(t, "logenergy")
+    shift = T(energy_shift(t))
+    conv = T(MEV_TO_ERG / opts.m_B_g)
+    m = [conv * T(temperature(t, j)) for j in 1:nT(t)]
+
+    dlo = floor(Int, t.logT[1])
+    rlo = floor(Int, t.logρ[1] / 2)
+    dec_cnt = zeros(Int, floor(Int, t.logT[end]) - dlo + 1)
+    dec_tot = zeros(Int, length(dec_cnt))
+    rb_cnt = zeros(Int, floor(Int, t.logρ[end] / 2) - rlo + 1)
+    rb_tot = zeros(Int, length(rb_cnt))
+
+    acc_b = Accum{T}(opts.worst_n)
+    acc_r = Accum{T}(opts.worst_n)
+    for kYₑ in 1:nYₑ(t), iρ in 1:nρ(t)
+        ε(j) = exp10(logenergy[iρ, j, kYₑ]) - shift
+        s(j) = entropy[iρ, j, kYₑ]
+        for j in 1:(nT(t) - 1)
+            d = floor(Int, t.logT[j]) - dlo + 1
+            dec_tot[d] += 1
+            ds = s(j + 1) - s(j)
+            if !(ds > 0)
+                add_violation!(acc_b, zero(T), false, nothing)
+                continue
+            end
+            θ = ((ε(j + 1) - ε(j)) / ds - m[j]) / (m[j + 1] - m[j])
+            bad = !(zero(T) <= θ <= one(T))
+            metric = θ < 0 ? θ : (θ > 1 ? θ - 1 : zero(T))
+            add_violation!(acc_b, metric, bad, make_loc(t, iρ, j, kYₑ, isfinite(metric) ? metric : T(1e300)))
+            bad && (dec_cnt[d] += 1)
+        end
+
+        Φ₁ = ε(1) - m[1] * s(1)
+        w_min = w_last = zero(T)
+        last_neg = 0
+        for j in 1:nT(t)
+            W = Φ₁ - (ε(j) - m[j] * s(j))
+            W < w_min && (w_min = W)
+            W < 0 && (last_neg = j)
+            w_last = W
+        end
+        rb = floor(Int, t.logρ[iρ] / 2) - rlo + 1
+        rb_tot[rb] += 1
+        if last_neg > 0
+            depth = -w_min / max(w_last, floatmin(T))
+            add_violation!(acc_r, depth, true, make_loc(t, iρ, last_neg, kYₑ, depth))
+            rb_cnt[rb] += 1
+        else
+            add_violation!(acc_r, zero(T), false, nothing)
+        end
+    end
+
+    bins(cnt, tot, label) = [CheckBin(label(i), cnt[i], tot[i]) for i in eachindex(cnt) if tot[i] > 0]
+    b = finalize_class(acc_b, "first_law_bracket")
+    append!(b.breakdown, bins(dec_cnt, dec_tot, i -> "T in [1e$(dlo + i - 1), 1e$(dlo + i)) MeV"))
+    r = finalize_class(acc_r, "free_energy_rising")
+    append!(r.breakdown, bins(rb_cnt, rb_tot, i -> "log10 rho in [$(2(rlo + i - 1)), $(2(rlo + i)))"))
+    return b, r
 end
 
 # --- D. Maxwell/thermodynamic-consistency diagnostics ----------------------
@@ -442,6 +536,9 @@ non-structural classes are then skipped.
   * **D. Maxwell consistency.** `delta_T`, `delta_p`, `maxwell_s_rho`; needs
     `logpress` and at least 3 ρ and T points, otherwise a single skipped
     `maxwell_consistency` placeholder.
+  * **F. Free-energy consistency.** The report-only `first_law_bracket` and
+    `free_energy_rising`, each with `n_evaluated` and a breakdown by
+    temperature decade or density bin. Listed before E, as the C++ does.
   * **E. Sound speed.** `cs2_out_of_range` and, when D's inputs are also
     available, the report-only `cs2_vs_fd`; only when a `cs2` field exists.
 """
@@ -516,6 +613,12 @@ function check_table(t::RawTable{T}, opts::CheckOptions = CheckOptions()) where 
         push!(classes, skipped_class(T, "maxwell_consistency"))
     end
 
+    # --- F. Free-energy consistency (diagnostics) ---------------------------
+    # Before E, as the C++ orders them.
+    bracket, rising = check_first_law(t, opts)
+    push!(classes, bracket)
+    push!(classes, rising)
+
     # --- E. Sound speed -----------------------------------------------------
     if has_field(t, "cs2")
         push!(classes, check_cs2_out_of_range(t, opts))
@@ -550,6 +653,12 @@ function sci4(x::Real)
     return string(signbit(v) ? "-" : "", ds[1], ".", ds[2:end], "e", e)
 end
 
+# `d.dddd`, matching the C++ report's `fixed`/`setprecision(4)`.
+function fixed4(x::Real)
+    m = round(Int, abs(Float64(x)) * 10^4)
+    return string(signbit(x) && m > 0 ? "-" : "", div(m, 10^4), ".", lpad(rem(m, 10^4), 4, '0'))
+end
+
 function Base.show(io::IO, ::MIME"text/plain", r::CheckReport)
     println(io, "check_table report: status = ", r.status)
 
@@ -567,7 +676,14 @@ function Base.show(io::IO, ::MIME"text/plain", r::CheckReport)
             println(io, " (skipped: required field not present)")
             continue
         end
-        println(io, " max=", sci4(c.max), " rms=", sci4(c.rms))
+        print(io, " max=", sci4(c.max), " rms=", sci4(c.rms))
+        if !isempty(c.breakdown) && c.n_evaluated > 0
+            print(io, " evaluated=", c.n_evaluated, " fraction=", fixed4(100 * c.count / c.n_evaluated), "%")
+        end
+        println(io)
+        for b in c.breakdown
+            println(io, "  ", b.label, ": ", b.count, " of ", b.evaluated)
+        end
         isempty(c.worst) && continue
         println(io, "  worst offenders (i,j,k -> ρ [g/cm³], T [MeV], Yₑ : value):")
         for loc in c.worst

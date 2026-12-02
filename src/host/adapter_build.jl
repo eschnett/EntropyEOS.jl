@@ -41,6 +41,10 @@ Base.@kwdef struct BuildOptions
     # high-temperature tail's launch point -- becomes the last row kept, and
     # states above it are served by that causal tail (`FLAG_EXT_S_HIGH`).
     trim_t_hi_rows::Int = 0
+    # Whether warm and seeded temperature solves inside the box run on a
+    # one-dimensional pencil of the entropy spline first (C++ 2.0.0, WP1);
+    # false gives the full solve everywhere.
+    use_pencil::Bool = true
 end
 
 """A location in the spline's own coordinates, with the value found there."""
@@ -281,14 +285,14 @@ function ext_scan_slice(Lv::BsplineView3{T}, σv::BsplineView3{T}, y, x_ext_lo, 
         u_above = u > u_hi
         for ix in 0:(rx - 1)
             x = x_ext_lo + ix * dx
-            b_cap = zero(T)
-            if u_above
-                α = σ_u_high_alpha(σv, clamp(x, x_lo, x_hi), u_hi, y, slope_floor_σ)
-                α > 0 && (b_cap = (one(T) + cs²_ext_cap) * α)
-            end
+            # The cap and its gate take σ's seam data, as `eval_at` does, so
+            # this scan sees exactly the field the evaluation samples.
+            sh = σUHigh{T}(zero(T), zero(T), zero(T), zero(T))
+            u_above && (sh = σ_u_high(σv, clamp(x, x_lo, x_hi), u_hi, y, slope_floor_σ))
+            b_cap = sh.α > 0 ? (one(T) + cs²_ext_cap) * sh.α : zero(T)
             # This scan evaluates L, whose tails are never log-space ones.
             spec = ExtSpec{T}(x_lo, x_hi, u_lo, u_hi, x_ext_lo, slope_floor_L, false, false, b_cap,
-                              shift_hat, inv_c²)
+                              shift_hat, inv_c², sh.α, sh.g_xu, sh.g_x, sh.g_xx, sh.α > 0 ? cs²_ext_cap : zero(T))
             L = extended_sample(Lv, x, u, y, spec)
             ε̂ = exp10(L.f) * inv_c² - shift_hat
             ε̂ < ε_min && (ε_min = ε̂)
@@ -431,7 +435,7 @@ function build_box(t::RawTable{T}, opts::BuildOptions, fp::UInt64) where {T}
     view = EOSTableView(σ_final, L_final, κ, shift_hat, conv_t, inv_c², x_lo, x_hi, u_lo, u_hi, y_lo, y_hi,
                         x_ext_lo, x_ext_hi, u_ext_lo, u_ext_hi, T(opts.ext_slope_floor_σ),
                         T(opts.ext_slope_floor_L), T(opts.cs²_ext_cap), Int32(50), fp, view.s_width_min,
-                        build_seed(view))
+                        build_seed(view), opts.use_pencil)
     return EOSTable{T}(view, m_B_star_g, opts.m_B_table_g, audit)
 end
 

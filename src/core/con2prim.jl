@@ -22,6 +22,8 @@
     Con2PrimIn
 
 Conserved state handed to the solver, all components in κ-rescaled g/cm³.
+`S_par` is signed, the momentum along B; `S_perp` is the magnitude of the
+momentum across it, and a negative value is read as `|S_perp|` throughout.
 """
 struct Con2PrimIn{T<:Real}
     D::T
@@ -62,7 +64,7 @@ function Con2PrimOptions{T}(;
     tol=con2prim_tol(T),
     max_iter_newton=30,
     max_iter_1d=60,
-    w_max=12,
+    w_max=default_w_max(T),
     τ_floor_rel=tau_floor_rel(T),
     bracket_scan=17,
     seed_passes=5,
@@ -682,7 +684,9 @@ iterate, each pass keeps its rapidity in `[w_lo, w_max]`, inside the density box
 function cold_seed(eos::AbstractEOS{S}, D::T, τ::T, yₑ::T, S_par::T, S_perp::T, B²::T, w_lo::T, w_max::T,
                    n_pass::Integer, n_s_iter::Integer) where {S,T}
     E = τ + D
-    S_perp_pos = S_perp > zero(T) ? S_perp : zero(T)
+    # S_perp is a magnitude; a negative one is read as |S_perp|, as the
+    # residuals, which use S_perp², read it.
+    S_perp_pos = abs(S_perp)
     V_max = tanh(w_max)
 
     npass = clamp(Int(n_pass), 1, 8)
@@ -803,12 +807,13 @@ function con2prim_start(eos::AbstractEOS{S}, in::Con2PrimIn{T}, opts::Con2PrimOp
     yₑ = in.D_Y / in.D
 
     # The cold seed is computed only when a guess is missing, so a fully warm
-    # call never pays for it.
-    cold_s = isnan(s_guess)
-    cold_w = isnan(w_guess)
+    # call never pays for it. A non-finite guess counts as missing: an infinite
+    # one would otherwise go straight to the fallback.
+    cold_s = !isfinite(s_guess)
+    cold_w = !isfinite(w_guess)
     s = s_guess
     w = cold_w ? zero(T) : clamp(w_guess, zero(T), opts.w_max)
-    u_start = u_guess
+    u_start = isfinite(u_guess) ? u_guess : T(NaN)
 
     if cold_s || cold_w
         w_lo = w_floor(eos, in.D, opts.w_max)

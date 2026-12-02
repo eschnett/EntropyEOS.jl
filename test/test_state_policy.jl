@@ -275,6 +275,37 @@ end
         @test !has(seen, FLAG_POL_ATMOSPHERE)
     end
 
+    @testset "options and inputs beyond the documented range" begin
+        # ρ_max above the box and w_cap above the solver's w_max are clamped:
+        # con2prim never searches there, so a state projected there would not
+        # solve again.
+        wide = ProjectionOptions(; ρ_min=proj.ρ_min, ρ_max=10exp10(v.x_hi), w_cap=14.0)
+        @test E.proj_ρ_max(v, wide) == exp10(v.x_hi)
+        @test E.proj_w_cap(wide) == opts.w_max
+        rng = StableRNG(29)
+        nbad = nneg = ninf = 0
+        for _ in 1:1000
+            c = valid_state(rng; w_max=8.0)
+            k = rand(rng, 1:6)
+            r() = exp10(-4 + 8rand(rng))
+            fD = k in (3, 5, 6) ? r() : 1.0
+            fτ = k in (1, 5, 6) ? r() : 1.0
+            fS = k in (2, 6) ? r() : 1.0
+            cin = Con2PrimIn(fD * c.D, fτ * c.τ, fD * c.D_Y, fS * c.S_par, fS * c.S_perp, c.B²)
+            nbad += !isempty(policy_violations(v, wide, opts, cin, con2prim_safe(v, cin, opts, wide)))
+            # A negative S_perp is read as its magnitude: the same primitives and flags.
+            op = con2prim_safe(v, cin, opts, proj)
+            on = con2prim_safe(v, Con2PrimIn(cin.D, cin.τ, cin.D_Y, cin.S_par, -cin.S_perp, cin.B²), opts, proj)
+            nneg += !(on.base.ρ === op.base.ρ && on.base.s === op.base.s && on.base.w === op.base.w &&
+                      on.policy_flags == op.policy_flags)
+            # Non-finite guesses count as missing: the cold path, bit for bit.
+            ninf += con2prim_safe(v, cin, opts, proj, Inf, -Inf, Inf) !== op
+        end
+        @test nbad == 0
+        @test nneg == 0
+        @test ninf == 0
+    end
+
     @testset "non-finite input" begin
         fx = E.fixed_state(v, proj)
         @test check_prim_state(v, fx, proj) == 0
@@ -465,7 +496,10 @@ end
             width = sr.s_max - sr.s_min
             s = rand(rng) < 0.5 ? sr.s_min - 1 + (width + 2) * rand(rng) :
                 (rand(rng) < 0.5 ? sr.s_min : sr.s_max) + (4rand(rng) - 2) * δ * width
-            @test inside_window(v, ρ, s, yₑ) == (check_prim_state(v, PrimState(ρ, s, yₑ, 0.0), open_proj) == 0)
+            # inside_window does not test ρ, and the open range's ρ_max is
+            # clamped to the box top, so the density flags are masked out.
+            flags = check_prim_state(v, PrimState(ρ, s, yₑ, 0.0), open_proj)
+            @test inside_window(v, ρ, s, yₑ) == (flags & ~(FLAG_POL_ρ_FLOORED | FLAG_POL_ρ_CEILED) == 0)
         end
 
         # The band: half a slack past an edge is inside, two are not, and Yₑ

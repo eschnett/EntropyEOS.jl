@@ -204,6 +204,10 @@ argument only has to be harmless, not meaningful.
 @inline tau_floor_rel(::Type{T}) where {T<:AbstractFloat} = max(T(1.0e-16), eps(T))
 @inline tau_floor_rel(::Type{T}) where {T<:Real} = T(tau_floor_rel(Float64))
 
+# The solver's default rapidity ceiling, a Lorentz factor of about 8·10⁴. The
+# projection clamps its w_cap to it, since con2prim searches no higher.
+@inline default_w_max(::Type{T}) where {T<:Real} = T(12)
+
 """
 Slack with which the projection tests a face, relative to the value for ρ and w
 and to the window's width for s. A state written onto a face comes back from
@@ -240,6 +244,9 @@ table and ideal gas, states on the window's edges); 128 times it is above that.
 @inline tsolve_step_tol(::Type{Float64}) = 1.0e-13
 @inline tsolve_step_tol(::Type{T}) where {T<:AbstractFloat} = max(T(1.0e-13), T(8) * eps(T))
 @inline tsolve_step_tol(::Type{T}) where {T<:Real} = T(tsolve_step_tol(Float64))
+
+"""Iteration cap of the temperature solve's pencil, before it hands over to the full solve."""
+const pencil_max_iter = Int32(20)
 
 """Relative residual at which the cold seed's EOS-free solve for `z` stops."""
 @inline seed_z_tol(::Type{Float64}) = 1.0e-14

@@ -64,6 +64,27 @@ Base.@kwdef struct OffsetDefect
     offset::Float64 = 0.0
 end
 
+"""
+Replace the entropy over an index block by a tiny positive value that doubles
+per T row, `s = scale · 2^(jT - jT0)` k_B/baryon, leaving `logenergy` alone.
+
+Where `s` stays below the model's own entropy there, the free energy
+`Φ = ε - T s` rises with T over the block's rows: a rising free energy at
+positive entropy, as DD2's cold matter has it -- unlike `OffsetDefect`'s
+negative-entropy corner, where Φ rises legitimately. The entropy stays
+increasing in T as long as the block's top value stays below the row above it.
+A non-positive `scale` throws an `ArgumentError`.
+"""
+Base.@kwdef struct LowEntropyDefect
+    iρ0::Int = 1
+    iρ1::Int = 1
+    kYₑ0::Int = 1
+    kYₑ1::Int = 1
+    jT0::Int = 1
+    jT1::Int = 1
+    scale::Float64 = 0.0
+end
+
 """Stiffen the high-density corner, manufacturing an acausal region."""
 Base.@kwdef struct StiffenDefect
     field::String = "logenergy"
@@ -107,8 +128,8 @@ end
     SyntheticOptions
 
 Grid, gas parameters and the defects to inject. Defects are applied in the
-order the fields are declared below: flatten, wiggle, offset, stiffen, seam,
-seed, setvalue.
+order the fields are declared below: flatten, wiggle, offset, low_entropy,
+stiffen, seam, seed, setvalue.
 
 `with_aux_fields` adds `cs2`, `gamma` and `mu_e`; `with_composition` adds the
 datasets [`CompositionTable`](@ref) reads (see [`make_synthetic_table`](@ref)).
@@ -132,6 +153,7 @@ Base.@kwdef struct SyntheticOptions
     flatten::Vector{FlattenDefect} = FlattenDefect[]
     wiggle::Vector{WiggleDefect} = WiggleDefect[]
     offset::Vector{OffsetDefect} = OffsetDefect[]
+    low_entropy::Vector{LowEntropyDefect} = LowEntropyDefect[]
     stiffen::Vector{StiffenDefect} = StiffenDefect[]
     seam::Vector{SeamDefect} = SeamDefect[]
     seed::Vector{SeededViolation} = SeededViolation[]
@@ -293,6 +315,19 @@ function apply_offset!(t::RawTable, defects::AbstractVector{OffsetDefect})
     return t
 end
 
+"""Step 3, continued: the tiny positive entropy of `LowEntropyDefect`."""
+function apply_low_entropy!(t::RawTable, defects::AbstractVector{LowEntropyDefect})
+    for d in defects
+        check_block(t, d.iρ0, d.iρ1, d.kYₑ0, d.kYₑ1, d.jT0, d.jT1, "LowEntropyDefect")
+        d.scale > 0 || throw(ArgumentError("LowEntropyDefect: scale must be positive"))
+        data = field(t, "entropy")
+        for kYₑ in d.kYₑ0:d.kYₑ1, iρ in d.iρ0:d.iρ1, jT in d.jT0:d.jT1
+            data[iρ, jT, kYₑ] = ldexp(d.scale, jT - d.jT0)
+        end
+    end
+    return t
+end
+
 """
 Step 4: add `amplitude·(ρ/ρ_c)^α` erg/g to the physical energy, everywhere.
 
@@ -402,7 +437,7 @@ trilinear interpolation reproduces them exactly anywhere in the box:
     Abar = 50 + 10a + 20c + 5ab,  Zbar = 20 + 5b + 8c
 
 Defects are applied to the stored representation, after every field is in
-place, in the fixed order flatten, wiggle, offset, stiffen, seam, seed, setvalue,
+place, in the fixed order flatten, wiggle, offset, low_entropy, stiffen, seam, seed, setvalue,
 each list running to completion before the next begins.
 """
 function make_synthetic_table(opts::SyntheticOptions=SyntheticOptions())
@@ -468,6 +503,7 @@ function make_synthetic_table(opts::SyntheticOptions=SyntheticOptions())
     apply_flatten!(table, opts.flatten)
     apply_wiggle!(table, opts.wiggle)
     apply_offset!(table, opts.offset)
+    apply_low_entropy!(table, opts.low_entropy)
     apply_stiffen!(table, opts.stiffen)
     apply_seam!(table, opts.seam)
     apply_seed!(table, opts.seed)
@@ -528,6 +564,12 @@ function dirty_synthetic_options()
         # ~44.2 k_B/baryon. -50.0 carries enough margin to drive every entry in
         # the block below zero.
         offset=[OffsetDefect("entropy", 1, 4, 1, 3, 1, 3, -50.0)],
+
+        # DD2's cold matter, whose free energy Φ = ε - T s rises with T: s =
+        # 0.1, 0.2, 0.4 k_B/baryon on the three coldest rows, against the
+        # model's ~2.1 there, so Φ rises over them; the row above has s ≈ 35,
+        # so the entropy stays increasing. Placed away from every other block.
+        low_entropy=[LowEntropyDefect(23, 25, 7, 8, 1, 3, 0.1)],
 
         # The LS220/SRO acausal high-density corner: a smooth ρ² energy excess
         # that makes the constructed U superluminal over the top ρ layers at

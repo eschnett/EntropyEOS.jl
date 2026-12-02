@@ -39,7 +39,11 @@ plus the one piece of initial data that depends on the EOS alone,
 Table *repair* is deliberately not included — it is an offline activity
 performed once before a simulation campaign, and the run-time path contains no
 repair logic. Use the C++ `eos_repair` tool for that, and `check_table` here to
-detect a table that has not been repaired.
+detect a table that has not been repaired. Its classes are the C++'s, one for
+one, including the two report-only first-law diagnostics the C++ added in
+2.0.0: `first_law_bracket`, the share of adjacent-temperature intervals whose
+chord slope Δε/Δs lies outside [T_j, T_{j+1}], and `free_energy_rising`, the
+columns whose free energy ε − Ts rises with T somewhere.
 
 The C++ tools (`eos_repair`, `eos_test`, `eos_crop`) are not translated
 either; `bin/` runs the builds that EntropyEOS_jll ships. `bin/` is its own
@@ -253,7 +257,10 @@ range:
 - w ≤ w_cap.
 
 w ≥ 0 is not a face, since w is a magnitude and the direction is carried
-separately.
+separately. ρ_max is clamped to the top of the density box and w_cap to the
+default `Con2PrimOptions` w_max (12), because con2prim searches beyond neither:
+a state projected past them could not be solved again. A caller who lowers
+w_max must keep it at or above w_cap.
 
 Each face is tested with a slack, `face_slack(T)`: 10⁻⁷ at Float64 and
 4·`con2prim_tol` (2.4·10⁻⁴) at Float32, relative to the window's width for s
@@ -921,7 +928,9 @@ load-bearing and flows through arithmetic. Six consequences worth naming:
 ## Deliberate deviations from the C++
 
 Each of these is a case where a literal transliteration would have carried a
-C++ artifact into Julia for no benefit.
+C++ artifact into Julia for no benefit. The numerical changes further down were
+deviations when they were made; the C++ 2.0.0 ported every one of them, so they
+are now features of both, and this section keeps the reasons for them.
 
 | C++ | here | why |
 | --- | --- | --- |
@@ -933,7 +942,6 @@ C++ artifact into Julia for no benefit.
 | out-parameters (`int &iters_out`, `real S_out[3]`) | extra tuple return values | tuples of isbits values return in registers |
 | `detail::` namespace and `aeval_`/`c2p_`/`pol_` prefixes | descriptive unexported names | one module namespace, no collisions with Base |
 | `crop_table(in, ia, ib, ja, jb, ka, kb, &fields)` | `crop_table(t, iρ, jT, kYₑ; fields)` with index ranges | the inclusive index pairs are what a range is |
-| `flag_cs2_acausal`, `flag_cs2_nonpositive` at bits 17, 18 | bits 18, 19 | bit 17 is `FLAG_POL_W_CEILED` here ([Flags](#flags)) |
 | cs² flags only from the table's `eval_at` | the analytic EOSs set them too | they have no C++ counterpart, and a flag should mean the same on every EOS |
 
 Three numerical changes fix defects that the C++ shares. Together they made cold
@@ -1137,6 +1145,20 @@ solves the energy field and would need a predictor indexed by energy.
 `study/reindex.jl` measured this as the survivor of a rejected re-indexing of
 the whole table by entropy ([HISTORY](HISTORY.md#re-indexing-by-entropy)).
 
+One change came the other way, from the C++ 2.0.0: **the pencil.** x and y do
+not change during a temperature solve, so a warm or seeded `evaluate` inside the
+density box first contracts the entropy spline's coefficients over them once,
+leaving six coefficients along u that cover three cells around the start
+(`Pencil`). A Newton iterate on it costs four coefficients instead of a
+three-dimensional sample's 64. An iterate leaving the three cells, or a slope
+that is not positive, hands over to the full solve unchanged, and
+`evaluate_windowed`, which needs the window, never uses it.
+`BuildOptions(; use_pencil = false)` turns it off. On the synthetic table and on
+repaired DD2 the roots agree with the full solve's to 1e-14 in log T, with the
+same flags and iteration counts, and on this Mac (one thread) a warm `evaluate`
+on DD2 takes 416 ns against 514 ns and a seeded one 505 ns against 584 ns
+([HISTORY](HISTORY.md#deliberate-deviations-from-the-c)).
+
 Everything else follows the C++ decision for decision, including the parts that
 look wrong until you read why: the Newton step is clamped and taken
 unconditionally rather than backtracked, convergence is tested on the
@@ -1306,12 +1328,13 @@ What is easy to get wrong here:
 Where the two can be compared, they agree.
 
 - **In the test suite**, `test/test_cpp_crosscheck.jl` runs the C++ `eos_test`
-  from EntropyEOS_jll (1.2.0+0). The C++ writes its three synthetic tables
+  from EntropyEOS_jll (2.0.0+0). The C++ writes its three synthetic tables
   (clean, seeded, dirty), and both implementations then read the same file. On this
   Mac (aarch64), measured:
   - the generators agree to 8e-16;
   - every `check_table` class count matches, and every node's metric agrees to
-    4e-11 (the test allows 1e-9);
+    4e-11 (the test allows 1e-9); so do the first-law classes' evaluated counts
+    and their breakdowns, bin for bin;
   - κ and `m_B*` agree to 2e-15;
   - the con2prim audit's quantiles agree to within 15% above rounding level.
     For that comparison the test ports the audit's per-state generator, so
@@ -1322,8 +1345,9 @@ Where the two can be compared, they agree.
   matches that release. From 1.2.0 `--level con2prim` repairs in memory and so
   drops the hottest T row, and Julia then builds with `trim_t_hi_rows = 1` to
   solve the same table. Before 1.2.0 the dirty preset had no `SeamDefect`, and
-  the test removes it from Julia's preset. Against 1.1.0 and 1.2.0 both, all
-  comparisons pass.
+  before 2.0.0 no `LowEntropyDefect` and no first-law classes; the test removes
+  them from Julia's side. Against 1.1.0 and 1.2.0, and against 2.0.0 (the JLL,
+  and a local build with `-ffp-contract=off`), all comparisons pass.
 
   The one expected difference is `delta_T` at the 330 nodes of the dirty table
   whose T stencil spans its planted logenergy plateau. There the ε values are
@@ -1421,11 +1445,6 @@ Where the two can be compared, they agree.
   possible remedy, not proposed: on the failure path only, follow each root
   through an ordered sweep in s, seeding every inner solve from its neighbour,
   and diagnose and solve on those roots.
-- **(open)** A `ProjectionOptions` ceiling above the EOS's box is not reached
-  by a solve, since con2prim searches only inside the box. A state valid for
-  such a projection but above the box then ends `NOT_CONVERGED`. No caller sets
-  one; lowering `ρ_max` to the box's top in `proj_ρ_max` would make the state
-  `ρ_CEILED` instead.
 - **(open)** On a table's cold edge the energy residual cannot always meet the
   tolerance. `eval_at` forms U as (1 + Û)/κ − 1, so U is resolved to
   eps(1 + U) absolutely, and at rest f₂ to about eps/U: 1.2e-12 on the

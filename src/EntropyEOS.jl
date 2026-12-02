@@ -103,9 +103,9 @@ export
     BetaEquilibrium, ColdBetaJump, ColdBetaSlice, cold_beta_slice, beta_equilibrium,
     # The composition
     Composition, CompositionTable, CompositionView, composition, q_np, fingerprint, matches,
-    CheckOptions, CheckReport, CheckClassResult, CheckLoc,
+    CheckOptions, CheckReport, CheckClassResult, CheckLoc, CheckBin,
     # Synthetic tables
-    SyntheticOptions, SeededViolation, FlattenDefect, WiggleDefect, OffsetDefect,
+    SyntheticOptions, SeededViolation, FlattenDefect, WiggleDefect, OffsetDefect, LowEntropyDefect,
     StiffenDefect, SeamDefect, SetValue,
     make_synthetic_table, dirty_synthetic_options,
     synthetic_eps, synthetic_p, synthetic_s, synthetic_cs2,
