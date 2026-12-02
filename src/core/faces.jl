@@ -38,7 +38,7 @@ scales it rather than turning it.
 """
 @inline function velocity_direction(S_par::T, S_perp::T, B²::T, z::T) where {T}
     sp = isfinite(S_par) ? S_par : zero(T)
-    spp = (isfinite(S_perp) && S_perp > zero(T)) ? S_perp : zero(T)
+    spp = isfinite(S_perp) ? abs(S_perp) : zero(T)     # |S_perp|, as the residuals read it
     cos_vB = zero(T)
     V = zero(T)
     if z > zero(T) && isfinite(z)
@@ -71,7 +71,7 @@ it monotonically. The bracket
 """
 function w_from_momentum(a::T, S_par::T, S_perp::T, B²::T) where {T}
     σp = S_par / a
-    σq = (isfinite(S_perp) && S_perp > zero(T)) ? S_perp / a : zero(T)
+    σq = isfinite(S_perp) ? abs(S_perp) / a : zero(T)  # |S_perp|, as the residuals read it
     b = B² / a
     σ² = σp * σp + σq * σq
     (isfinite(σ²) && σ² > zero(T)) || return zero(T)

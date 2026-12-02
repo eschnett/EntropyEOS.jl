@@ -344,6 +344,30 @@ same result, and one that would make the resolution rules part of it.
 mention: above it level 1 decides by D alone, and the bound matters only for an
 `atm_trigger` above ρ_max·cosh(w_cap)/ρ_min.
 
+2026-12-02 (2.7.0). Ported four fixes from the C++ 2.0.0, whose independent
+review (its milestone M5h) found them in code it had ported from here, so this
+package had each defect too:
+
+- `proj_ρ_max` clamps to the top of the density box and `proj_w_cap` to the
+  default `w_max` (12), since con2prim searches beyond neither. Measured in the
+  C++ on 2,000 random invalid states: re-solve failures 280 → 0 with ρ_max at
+  10 times the box top, and 14 → 0 with w_cap = 14. This closes the open item
+  that a ceiling above the box left a valid state `NOT_CONVERGED`.
+- A negative `S_perp` is read as |S_perp| in the cold seed, `velocity_direction`
+  and `w_from_momentum`, as the residuals, which use S_perp², already read it
+  (C++: 36 non-converged states → 0).
+- A non-finite `s_guess`, `w_guess` or `u_guess` counts as missing. An infinite
+  `s_guess` used to send every state to the fallback.
+- A face try on an entropy edge accepts its root only if the root converged, as
+  `check_con_state` does; an unconverged one could put a state on the s face
+  with S changed and unflagged.
+
+The tests port the C++'s: with ρ_max and w_cap set too high no output violates
+the contract, a negated S_perp gives the same primitives and flags bit for bit,
+and infinite guesses give the cold result bit for bit, over 1,000 random invalid
+states each. `inside_window`'s test now masks the density flags, since its open
+range's ρ_max is clamped.
+
 ## β-equilibrium
 
 2026-11-20. Added cold neutrinoless β-equilibrium for initial data, which
@@ -911,6 +935,50 @@ real tables, with the same roots. The positional `EOSTableView` constructor
 takes the seed as an optional last argument; without it a view has an empty
 seed and brackets as before, which is also how the study's reference runs.
 
+2026-12-02 (2.7.0). The C++ 2.0.0 ported this section's numerical changes, its
+milestone M5a, so they are no longer deviations. Its cross-check against 2.6.0
+found a defect both shared (M5g), ported here: the high-temperature tail's
+causal cap fired on its radiation trigger b/α − 1 > `cs²_ext_cap`, which is the
+tail's limiting cs² only at a radiation seam. At the synthetic table's
+ideal-gas seam it read 15–31 against a true limit of 2/3, so the cap rewrote L's
+curvature at every seam point. The cap is now weighted by `cap_weight` of the
+uncapped tail's limit `tail_c_inf`, the general one the ratio lock already
+used, in `apply_u_tail`, `entropy_from_energy`, `u_high_tail_info` (which
+gained `cap_weight`) and the build's ε floor scan, which until now had passed
+no σ seam data and so had not seen the 1.2.0 lock either. On the synthetic
+table (25 × 6 seam points, 12 depths each into the band):
+
+| | before | after |
+| --- | --- | --- |
+| cs² in the band | [−0.12, 0.013] | [0.095, 0.39] |
+| samples with cs² ≤ 0 | 150 of 1,800 | 0 |
+| largest error against the gas's own cs² | 194% | 2.6% |
+| seam points where the cap acts | 150 of 150 | 0 |
+| jump in cs² across u_hi | 0.33 | 5e-10 |
+
+The C++ measured that the cap acts at no seam point of LS220, SRO, DD2 or SFHo,
+and that its outputs on them did not change with `-ffp-contract=off`.
+`σ_u_high_alpha` and `u_high_b_cap`, now unused, were removed.
+
+2026-12-02 (2.7.0), later. Ported the pencil (the C++ 2.0.0's WP1, from a study
+in EntropyEOSTables.jl), on by default as in the C++
+([CODE.md](CODE.md#deliberate-deviations-from-the-c)). Measured on this Mac,
+one thread, 2,000 points per table uniform in the box, each warm-started from
+the solve at an entropy 10⁻³ higher and seeded cold:
+
+| | synthetic | DD2 repaired |
+| --- | --- | --- |
+| largest difference in u_solved | 8e-15 | 1.3e-15 |
+| points whose flags differ | 0 | 0 |
+| mean iterations, pencil / full | 2.00 / 2.00 | 2.89 / 2.89 |
+| warm `evaluate`, ns, pencil / full | 218 / 282 | 416 / 514 |
+| seeded `evaluate`, ns, pencil / full | 276 / 334 | 505 / 584 |
+
+The study had measured 562–600 → 387–392 ns for a warm `evaluate`. The lazy-ends
+test compares `evaluate` with `evaluate_windowed` bit for bit, which the pencil
+breaks by design, so it now runs on a view without the pencil. A view built by
+the positional constructor has the pencil off unless asked.
+
 ## Testing
 
 2026-10-24. Added the C++ cross-check through EntropyEOS_jll. Until then every
@@ -937,6 +1005,22 @@ dirty preset's seam (`SeamDefect(14, 1.35, 0.04)`, 1-based) and removed the
 broken marker. The dirty tables agree to 2e-16. An `eos_test` older than 1.2.0
 is matched by removing the seam from Julia's preset; the cross-check passes
 against the cached 1.1.0 binary too.
+
+2026-12-02 (2.7.0). The C++ 2.0.0 is out, and EntropyEOS_jll 2.0.0+0 with it.
+Against a local build of v2.0.0 (`-ffp-contract=off`), the 2.6.0 cross-check
+passed 195 of 196: only the dirty generator differed, by the preset's new
+`LowEntropyDefect` (s = 0.1, 0.2, 0.4 k_B/baryon on the three coldest rows of
+iρ 23–25, kYₑ 7–8, 1-based), where the free energy rises with T at positive
+entropy as in DD2's cold matter. Its two new `check_table` classes,
+`first_law_bracket` and `free_energy_rising` (the C++'s WP2), had been skipped
+unnoticed: their summary lines end in `evaluated=… fraction=…%`, which the
+parser's pattern did not match. Ported both, with `CheckClassResult` gaining
+`n_evaluated` and `breakdown` (`CheckBin`), and the defect; the parser now reads
+the suffix and the bins, and the test compares them. On the dirty table Julia
+reports 1,282 of 11,600 intervals and 18 of 400 columns, as the C++ does, bin for
+bin. Against both the local build and the JLL all 259 comparisons pass. `bin/`
+now asks for EntropyEOS_jll 2, whose repair refits the entropy for the first law
+by default.
 
 ### Static analysis
 

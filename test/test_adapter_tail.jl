@@ -290,6 +290,43 @@ end
         end
     end
 
+    @testset "cap gate: off well below the cap, full at and above it, NaN keeps the cap" begin
+        cap, gw = 0.95, E.lock_gate_width(Float64)
+        @test E.cap_weight(2 / 3, cap) == 0.0
+        @test E.cap_weight(cap - gw, cap) == 0.0
+        # At the gate's upper edge z is 1 only up to rounding.
+        @test 1 - 1e-14 < E.cap_weight(cap, cap) <= 1
+        @test E.cap_weight(1.5, cap) == 1.0
+        @test E.cap_weight(NaN, cap) == 1.0
+        @test 0.4 < E.cap_weight(cap - gw / 2, cap) < 0.6
+        μs = [E.cap_weight(c, cap) for c in (cap - gw):0.01:cap]
+        @test issorted(μs) && all(μ -> 0 <= μ <= 1, μs)
+        @test E.cap_weight(1.5f0, 0.95f0) === 1.0f0
+        # At a radiation seam (A = -1, B = -ln10, C = D = 0) the limit is
+        # b/α - 1, the cap's own trigger, so the gate reduces to the old cap there.
+        r = 4 / 3      # b/α, i.e. c_inf = 1/3
+        @test E.tail_c_inf(-1.0, -log(10), 0.0, 0.0, r / log(10)) ≈ r - 1 atol = 1e-14
+        @test isnan(E.tail_c_inf(-1.5, 0.0, 0.0, 0.0, 0.0))     # 1 + k0 ≤ 0
+    end
+
+    @testset "u_high_effective: the cap where the tail would reach it, the floored track where not" begin
+        w = 0.1
+        f_in = E.Track1D(1.0, 3.0, 0.5)      # L, L_u, L_uu at the seam
+        m_floor, m_cap = 1e-3, 1.0           # phase-2 slope 3.025 > m_cap: the cap binds
+        spec(m_cap, gx) = E.TailSpec(w, m_floor, m_cap, 1.0, 0.0, gx, 0.0, 0.95)
+        capped = E.capped_effective(f_in, w, m_floor, m_cap)
+        floored = E.floor_slope(f_in, 1.0, w, m_floor)
+        @test capped.f2 != floored.f2
+        # A radiation seam: c_inf = ln10·r - 1 = 5.97, far above the cap -- the cap, exactly.
+        rad = E.u_high_effective(f_in, -1.0, 0.0, spec(m_cap, -log(10)))
+        @test rad.f1 === capped.f1 && rad.f2 === capped.f2
+        # An ideal-gas-like seam: c_inf = -r·g_x = 0.15, far below it -- the floored track.
+        gas = E.u_high_effective(f_in, 0.0, 0.0, spec(m_cap, -0.05))
+        @test gas.f1 === floored.f1 && gas.f2 === floored.f2
+        # A cap that does not bind leaves the floored track, whatever c_inf.
+        @test E.u_high_effective(f_in, -1.0, 0.0, spec(10.0, -log(10))).f2 === floored.f2
+    end
+
     @testset "finite and allocation-free everywhere in the extended box" begin
         for x in (x_ext_lo, x_lo - hx, x_lo, 0.1, x_hi, x_hi + 3hx),
             u in (u_lo - 8hu, u_lo, 0.1, u_hi, u_hi + 8hu),

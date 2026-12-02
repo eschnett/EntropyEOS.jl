@@ -167,8 +167,10 @@ bin/eos_crop LS220.h5 small.h5 --irho 0 59 --jt 0 135 --kye 0 15
 
 The first call sets up the `bin` environment, which takes a few seconds. Each
 tool's `--help` describes its options. Since version 1.2.0, `eos_repair` also
-repairs DD2's and SFHo's hot seams and drops each table's hottest T row; a
-checkout set up before then gets it with
+repairs DD2's and SFHo's hot seams and drops each table's hottest T row, and
+since 2.0.0 it refits the entropy where a column contradicts the first law,
+which makes it about nine times slower (`--no-first-law-refit` gives the 1.3.0
+repair). `bin/` asks for 2.0.0; a checkout set up before then gets it with
 `julia --project=bin -e 'using Pkg; Pkg.update()'`. On tables repaired by it,
 cold `con2prim` almost never fails
 ([CODE.md § Where the answer is not unique](CODE.md#where-the-answer-is-not-unique)). On Windows, call
@@ -222,7 +224,7 @@ isempty(idx) || c2p_finish!(backend, 256)(out, idx, st, cin, dv, opts; ndrange=l
 The run-time path is complete and tested: table loading and checking, the
 B-spline fit, the adapter, `prim2con`, `con2prim`, the projection that never
 fails and the policy on top of it, plus the analytic EOSs, cold β-equilibrium
-and the composition for neutrino rates. Roughly 32,000
+and the composition for neutrino rates. Roughly 37,000
 assertions pass.
 
 Version 2.0.0 replaced 1.x's single policy layer by these two levels, which

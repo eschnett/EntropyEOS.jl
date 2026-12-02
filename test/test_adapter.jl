@@ -249,6 +249,40 @@ end
         @test_throws ArgumentError E.build_eos(tbl, BuildOptions(; trim_t_hi_rows=-1))
     end
 
+    @testset "the high-temperature band is physical on the ideal gas" begin
+        # The causal cap's radiation trigger used to fire at every seam point of
+        # this ideal gas, whose tail tends to cs² = 2/3: L's second derivative
+        # jumped at u_hi and cs² went negative across the first cell of the band.
+        # Gated on the tail's own limit, the cap stays off, and the band follows
+        # the gas's own cs², which continues smoothly past T_max.
+        n_nonpos, err_max, n_clamped = 0, 0.0, 0
+        for x in range(v.x_lo, v.x_hi; length=25), y in range(v.y_lo, v.y_hi; length=6)
+            n_clamped += u_high_tail_info(v, exp10(x), y).clamped
+            for u in range(v.u_hi, v.u_ext_hi; length=13)[2:end]
+                pt = E.eval_at(v, x, u, y, UInt32(0), Int32(0))
+                n_nonpos += !(pt.cs² > 0)
+                exact = synthetic_cs2(exp10(x) / v.κ, exp10(u), y, opts)
+                err_max = max(err_max, abs(pt.cs² - exact) / exact)
+            end
+        end
+        @test n_nonpos == 0
+        @test err_max < 0.05
+        @test n_clamped == 0
+
+        # And U is C² across the seam: cs², U_ρρ and U_ρs are continuous.
+        jump_cs², jump_ρρ, jump_ρs = 0.0, 0.0, 0.0
+        for x in (v.x_lo + 0.3, v.x_lo + 2.5, (v.x_lo + v.x_hi) / 2, v.x_hi - 1), y in (0.1, 0.25, 0.4)
+            a = E.eval_at(v, x, v.u_hi - 1e-9, y, UInt32(0), Int32(0))
+            b = E.eval_at(v, x, v.u_hi + 1e-9, y, UInt32(0), Int32(0))
+            jump_cs² = max(jump_cs², abs(a.cs² - b.cs²))
+            jump_ρρ = max(jump_ρρ, abs(b.U_ρρ - a.U_ρρ) / abs(a.U_ρρ))
+            jump_ρs = max(jump_ρs, abs(b.U_ρs - a.U_ρs) / abs(a.U_ρs))
+        end
+        @test jump_cs² < 1e-6
+        @test jump_ρρ < 1e-5
+        @test jump_ρs < 1e-5
+    end
+
     @testset "finite and physical over the whole extended box" begin
         # Whatever the solver asks for, the answer must be finite and usable --
         # that is the property the whole extension design exists to provide.
@@ -305,6 +339,55 @@ end
         u_mid = 0.5 * (v.u_ext_lo + v.u_ext_hi)
         @test evaluate(v, ρ, sr.s_min - 1, yₑ, u_mid).u_solved === Float64(v.u_ext_lo)
         @test evaluate(v, ρ, sr.s_max + 1, yₑ, u_mid).u_solved === Float64(v.u_ext_hi)
+    end
+
+    @testset "the pencil" begin
+        @test v.use_pencil
+        vn = without_pencil(v)
+        rng = StableRNG(41)
+        du = 0.0
+        n_flags = n_iters = 0
+        for _ in 1:2000
+            ρ = exp10(v.x_lo + (v.x_hi - v.x_lo) * rand(rng))
+            yₑ = v.y_lo + (v.y_hi - v.y_lo) * rand(rng)
+            sr = srange(v, ρ, yₑ)
+            s = sr.s_min + (sr.s_max - sr.s_min) * rand(rng)
+            for g in (NaN, evaluate(vn, ρ, s * 1.001, yₑ, NaN).u_solved)
+                a, b = evaluate(v, ρ, s, yₑ, g), evaluate(vn, ρ, s, yₑ, g)
+                du = max(du, abs(a.u_solved - b.u_solved))
+                n_flags += a.flags != b.flags
+                n_iters += a.iters > b.iters
+            end
+        end
+        @test du < 1e-13          # the same root, to the solve's step tolerance
+        @test n_flags == 0
+        @test n_iters == 0
+
+        # Six rows of three cells, centred on the start's cell, moved inwards at
+        # the box's edges.
+        x, y = 0.5 * (v.x_lo + v.x_hi), 0.3
+        for (u, j0) in ((v.u_lo, 2), (0.5 * (v.u_lo + v.u_hi), nothing), (v.u_hi, E.npoints_u(v.σ) - 2))
+            pc = E.pencil_make(v.σ, x, y, u)
+            j0 === nothing || @test pc.j0 == j0
+            @test pc.u_min <= u <= pc.u_max || u == v.u_lo || u == v.u_hi
+            for uu in range(pc.u_min, pc.u_max; length=7)
+                ref = bspline_eval3(v.σ, x, uu, y)
+                t = E.pencil_eval(pc, uu)
+                @test t.f0 ≈ ref.f rtol = 1e-13
+                @test t.f1 ≈ ref.fu rtol = 1e-11
+                @test t.f2 ≈ ref.fuu rtol = 1e-9 atol = 1e-9
+            end
+        end
+        # A root outside the pencil's cells is handed back to the full solve.
+        pc = E.pencil_make(v.σ, x, y, v.u_lo)
+        @test !first(E.pencil_solve(pc, bspline_eval3(v.σ, x, v.u_hi, y).f, v.u_lo))
+        ok, u, _ = E.pencil_solve(pc, bspline_eval3(v.σ, x, v.u_lo + 1.5 * v.σ.hu, y).f, v.u_lo)
+        @test ok
+        @test u ≈ v.u_lo + 1.5 * v.σ.hu rtol = 1e-12
+        # Off by default for a view built by hand, on for `build_eos`, and
+        # carried through `narrow`.
+        @test E.narrow(v, Float32).use_pencil
+        @test !EOSTableView(E.build_eos(tbl, BuildOptions(; use_pencil=false))).use_pencil
     end
 
     @testset "the temperature seed" begin

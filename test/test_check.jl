@@ -70,10 +70,11 @@
 
         # Exact class set and order: both are part of the contract.
         @test class_names(r) == ["entropy_negative", "entropy_nonmonotone_T", "logenergy_nonmonotone_T",
-                                 "delta_T", "delta_p", "maxwell_s_rho", "cs2_out_of_range", "cs2_vs_fd"]
+                                 "delta_T", "delta_p", "maxwell_s_rho", "first_law_bracket", "free_energy_rising",
+                                 "cs2_out_of_range", "cs2_vs_fd"]
 
         for name in ("entropy_negative", "entropy_nonmonotone_T", "logenergy_nonmonotone_T",
-                     "cs2_out_of_range")
+                     "first_law_bracket", "free_energy_rising", "cs2_out_of_range")
             cls = find_class(r, name)
             @test cls.count == 0
             @test isempty(cls.worst)
@@ -164,7 +165,7 @@
         t = ideal_gas_table(; nρ = 5, nT = 5, nYₑ = 2, fields = ("logenergy", "entropy", "cs2"))
         r = E.check_table(t)
         @test class_names(r) == ["entropy_negative", "entropy_nonmonotone_T", "logenergy_nonmonotone_T",
-                                 "maxwell_consistency", "cs2_out_of_range"]
+                                 "maxwell_consistency", "first_law_bracket", "free_energy_rising", "cs2_out_of_range"]
         cls = find_class(r, "maxwell_consistency")
         @test cls.count == 0
         @test isnan(cls.max) && isnan(cls.rms)   # NaN, not a misleadingly clean zero
@@ -298,6 +299,37 @@
         # m_B_g enters delta_T directly, so a wrong baryon mass shows up there.
         wrong = E.check_table(t, E.CheckOptions(; m_B_g = 2 * E.M_B_DEFAULT_G))
         @test find_class(wrong, "delta_T").max > 0.4
+    end
+
+    @testset "first-law classes" begin
+        # The ideal gas obeys the first law between its nodes: a chord slope
+        # Δε/Δs = k ΔT/(m_B Δln T) lies between the two ends' T, and Φ falls with T.
+        t = ideal_gas_table()
+        r = E.check_table(t)
+        b, f = find_class(r, "first_law_bracket"), find_class(r, "free_energy_rising")
+        @test b.n_evaluated == 40 * 39 * 4
+        @test f.n_evaluated == 40 * 4
+        @test sum(x.evaluated for x in b.breakdown) == b.n_evaluated
+        @test sum(x.evaluated for x in f.breakdown) == f.n_evaluated
+        @test [x.label for x in b.breakdown] == ["T in [1e-1, 1e0) MeV", "T in [1e0, 1e1) MeV"]
+        @test [x.label for x in f.breakdown] == ["log10 rho in [6, 8)", "log10 rho in [8, 10)"]
+        @test all(x.count == 0 for x in [b.breakdown; f.breakdown])
+
+        # The dirty preset's counts, as the C++ 2.0.0 reports them.
+        d = E.check_table(make_synthetic_table(dirty_synthetic_options()))
+        b, f = find_class(d, "first_law_bracket"), find_class(d, "free_energy_rising")
+        @test (b.count, b.n_evaluated) == (1282, 11600)
+        @test (f.count, f.n_evaluated) == (18, 400)
+        @test sum(x.count for x in b.breakdown) == b.count
+        @test sum(x.count for x in f.breakdown) == f.count
+        # Its low-entropy block is a free energy rising at positive entropy.
+        all_rising = find_class(E.check_table(make_synthetic_table(dirty_synthetic_options()), CheckOptions(; worst_n=100)),
+                                "free_energy_rising").worst
+        @test count(l -> l.iρ in 23:25 && l.kYₑ in 7:8 && l.jT == 3, all_rising) == 6
+        text = sprint(show, MIME"text/plain"(), d)
+        @test occursin("first_law_bracket: count=1282 max=1.4823e2 rms=8.2437e0 evaluated=11600 fraction=11.0517%", text)
+        @test occursin("\n  T in [1e1, 1e2) MeV: 772 of 2400\n", text)
+        @test occursin("\n  log10 rho in [4, 6): 12 of 40\n", text)
     end
 
     @testset "show" begin

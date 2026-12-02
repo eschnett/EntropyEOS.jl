@@ -27,16 +27,30 @@ end
 
 const CPP_VERSION = CPP_AVAILABLE ? VersionNumber(match(r"(\d+\.\d+\.\d+)", _eos_test(["--version"]))[1]) : v"0"
 
+# The first-law classes of `check_table` arrived in 2.0.0.
+_cpp_has_class(name) = CPP_VERSION >= v"2.0.0" || name ∉ ("first_law_bracket", "free_energy_rising")
+
 # From 1.2.0 the C++ repair drops the table's hottest T row
 # (`RepairOptions::trim_t_hi_rows`), and `eos_test --level con2prim` repairs in
 # memory before it samples. Julia builds with the same trim to see that table.
 const CPP_TRIM = CPP_VERSION >= v"1.2.0" ? 1 : 0
 
-"""The `name: count=… max=… rms=…` summary lines of a C++ report, in order."""
+"""
+The `name: count=… max=… rms=…` summary lines of a C++ report, in order. From
+2.0.0 a class with a breakdown appends ` evaluated=… fraction=…%` and lists its
+bins as `  label: count of evaluated` below; `evaluated` is -1 without them.
+"""
 function _cpp_summary(out)
-    rows = NamedTuple{(:name, :count, :max, :rms),Tuple{String,Int,Float64,Float64}}[]
-    for m in eachmatch(r"^(\w+): count=(\d+) max=(\S+) rms=(\S+)$"m, out)
-        push!(rows, (name=m[1], count=parse(Int, m[2]), max=parse(Float64, m[3]), rms=parse(Float64, m[4])))
+    rows = NamedTuple{(:name, :count, :max, :rms, :evaluated, :bins),
+                      Tuple{String,Int,Float64,Float64,Int,Vector{Tuple{String,Int,Int}}}}[]
+    for line in split(out, '\n')
+        m = match(r"^(\w+): count=(\d+) max=(\S+) rms=(\S+?)(?: evaluated=(\d+) fraction=\S+%)?$", line)
+        if m !== nothing
+            push!(rows, (name=m[1], count=parse(Int, m[2]), max=parse(Float64, m[3]), rms=parse(Float64, m[4]),
+                         evaluated=m[5] === nothing ? -1 : parse(Int, m[5]), bins=Tuple{String,Int,Int}[]))
+        elseif !isempty(rows) && (b = match(r"^  (.+): (\d+) of (\d+)$", line)) !== nothing
+            push!(rows[end].bins, (b[1], parse(Int, b[2]), parse(Int, b[3])))
+        end
     end
     return rows
 end
@@ -136,6 +150,8 @@ else
             opts = variant == "synthetic-dirty" ? dirty_synthetic_options() : SyntheticOptions(; seed=seeds)
             # The seam joined the dirty preset in 1.2.0.
             CPP_VERSION < v"1.2.0" && empty!(opts.seam)
+            # And the low-entropy block in 2.0.0.
+            CPP_VERSION < v"2.0.0" && empty!(opts.low_entropy)
             tj = make_synthetic_table(opts)
             @test size(tj) == size(t)
             @test sort(field_names(tj)) == sort(field_names(t))
@@ -156,12 +172,15 @@ else
             cpp = _cpp_summary(_eos_test([h5, "--worst", "0"]))
             jl = check_table(t)
             @test jl.status === Status.ok
-            @test [r.name for r in cpp] == [c.name for c in jl.classes]
-            for (r, c) in zip(cpp, jl.classes)
+            jl_classes = filter(c -> _cpp_has_class(c.name), jl.classes)
+            @test [r.name for r in cpp] == [c.name for c in jl_classes]
+            for (r, c) in zip(cpp, jl_classes)
                 fma_sensitive(r.name) && continue
                 @test r.count == c.count
                 @test isapprox(r.max, c.max; rtol=1e-4) || isnan(c.max)
                 @test isapprox(r.rms, c.rms; rtol=1e-4) || isnan(c.rms)
+                r.evaluated >= 0 && @test r.evaluated == c.n_evaluated
+                @test r.bins == [(b.label, b.count, b.evaluated) for b in c.breakdown]
             end
 
             # Every node, through the CSV dump. A zero threshold makes every
@@ -169,7 +188,7 @@ else
             # in full too.
             prefix = joinpath(dir, "$variant-all")
             _eos_test([h5, "--tol", "0", "--csv", prefix, "--worst", string(10^9)])
-            for c in check_table(t, CheckOptions(; tol_consistency=0.0, worst_n=10^9)).classes
+            for c in filter(c -> _cpp_has_class(c.name), check_table(t, CheckOptions(; tol_consistency=0.0, worst_n=10^9)).classes)
                 cc = _cpp_csv("$(prefix)_$(c.name).csv")
                 jj = Dict((l.iρ, l.jT, l.kYₑ) => Float64(l.value) for l in c.worst)
                 if fma_sensitive(c.name)
